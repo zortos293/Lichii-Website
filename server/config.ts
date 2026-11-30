@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { databuddyWebsiteId } from '../shared/databuddy.ts';
+import { umamiWebsiteId } from '../shared/umami.ts';
 
 const envSchema = z.object({
   DATABASE_URL: z.string().min(1),
@@ -15,7 +15,7 @@ const envSchema = z.object({
   GITHUB_CLIENT_SECRET: z.string().optional(),
   GITHUB_ALLOWED_ID: z.string().regex(/^\d+$/).optional(),
   GITHUB_ALLOWED_LOGIN: z.literal('zortos293').default('zortos293'),
-  DATABUDDY_WEBSITE_ID: z.uuid().default(databuddyWebsiteId),
+  UMAMI_WEBSITE_ID: z.uuid().default(umamiWebsiteId),
   MAINTAINER_API_TOKEN_SHA256: z.preprocess(value => value === '' ? undefined : value, z.string().regex(/^[0-9a-f]{64}$/).optional()),
 });
 

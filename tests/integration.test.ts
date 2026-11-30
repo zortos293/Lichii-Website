@@ -28,13 +28,13 @@ before(async () => {
 });
 after(async () => { await app.close(); await sql.end(); });
 
-test('CSP permits only the exact Databuddy script and ingestion origins', async () => {
+test('CSP permits only the exact self-hosted Umami origin for scripts and ingestion', async () => {
   const response = await app.inject({ url: '/api/health' });
   const policy = response.headers['content-security-policy'];
   assert.ok(typeof policy === 'string');
   const directives = policy.split(';').map(value => value.trim());
-  assert.ok(directives.includes("script-src 'self' https://cdn.databuddy.cc"));
-  assert.ok(directives.includes("connect-src 'self' https://basket.databuddy.cc"));
+  assert.ok(directives.includes("script-src 'self' https://analytics.zortos.me"));
+  assert.ok(directives.includes("connect-src 'self' https://analytics.zortos.me"));
   for (const directive of ['style-src', 'img-src', 'font-src']) assert.ok(directives.includes(`${directive} 'self'`));
   assert.equal(policy.includes('*'), false);
 });

@@ -1,12 +1,11 @@
 import { test, expect, type Page } from '@playwright/test';
-import { gunzipSync } from 'node:zlib';
 import { gamesResponseSchema } from '../shared/domain.ts';
 
 const scripts = new Map<string, Buffer>();
 
-async function observeDatabuddy(page: Page) {
+async function observeUmami(page: Page) {
   const requests: { url: string; body: string }[] = [];
-  await page.route('https://cdn.databuddy.cc/**', async route => {
+  await page.route('https://analytics.zortos.me/lib.js', async route => {
     const url = route.request().url();
     requests.push({ url, body: '' });
     let body = scripts.get(url);
@@ -18,62 +17,47 @@ async function observeDatabuddy(page: Page) {
     }
     await route.fulfill({ body, contentType: 'application/javascript', headers: { 'access-control-allow-origin': '*' } });
   });
-  await page.route('https://basket.databuddy.cc/**', async route => {
-    const buffer = route.request().postDataBuffer();
-    const body = buffer?.[0] === 31 && buffer[1] === 139 ? gunzipSync(buffer).toString() : buffer?.toString() ?? '';
-    requests.push({ url: route.request().url(), body });
-    await route.fulfill({ json: { success: true }, headers: { 'access-control-allow-origin': '*' } });
+  await page.route('https://analytics.zortos.me/api/**', async route => {
+    requests.push({ url: route.request().url(), body: route.request().postData() ?? '' });
+    await route.fulfill({ json: {}, headers: { 'access-control-allow-origin': '*' } });
   });
-  await page.addInitScript(() => Object.defineProperty(navigator, 'webdriver', { get: () => false }));
   return requests;
 }
 
-async function expectNoReplay(page: Page) {
-  await expect(page.locator('script[data-databuddy-replay-injected]')).toHaveCount(0);
-  expect(await page.evaluate(() => Boolean(window.databuddyReplay))).toBe(false);
-}
+const pageViews = (requests: { url: string; body: string }[]) => requests
+  .filter(request => new URL(request.url).pathname === '/api/sync')
+  .map(request => JSON.parse(request.body) as { type: string; payload: { website: string; url: string; referrer?: string } });
 
 async function expectNoTracker(page: Page) {
-  await expect(page.locator('script[src*="cdn.databuddy.cc"]')).toHaveCount(0);
-  expect(await page.evaluate(() => Boolean(window.databuddy))).toBe(false);
-  await expectNoReplay(page);
+  await expect(page.locator('script[src*="analytics.zortos.me"]')).toHaveCount(0);
+  expect(await page.evaluate(() => Boolean(window.umami))).toBe(false);
 }
 
-test('public visits load the pinned tracker and Web Vitals automatically without replay', async ({ page }) => {
-  const requests = await observeDatabuddy(page);
-  await page.goto('/');
-  await expect.poll(() => page.evaluate(() => Boolean(window.databuddy))).toBe(true);
+test('public visits load the self-hosted Umami tracker and record a privacy-filtered page view', async ({ page }) => {
+  const requests = await observeUmami(page);
+  await page.goto('/?utm_source=PRIVATE_QUERY_SENTINEL#frag');
+  await expect.poll(() => page.evaluate(() => Boolean(window.umami))).toBe(true);
   await expect(page.getByRole('button', { name: 'Tracking preferences' })).toHaveCount(0);
-  await expect.poll(async () => {
-    await page.evaluate(() => window.databuddy?.flush());
-    return requests.some(request => new URL(request.url).pathname === '/vitals');
-  }).toBe(true);
-  await expectNoReplay(page);
-  expect(requests.some(request => /\/replay[./?]/.test(request.url))).toBe(false);
-  expect(await page.evaluate(() => window.databuddy?.options)).toMatchObject({ trackWebVitals: true, trackErrors: false, trackAttributes: false, trackInteractions: false, trackOutgoingLinks: false });
-  await expect(page.locator('script[data-databuddy-injected]')).toHaveAttribute('integrity', /^sha384-/);
-});
-
-test('stored replay consent cannot re-enable session recording', async ({ page }) => {
-  const requests = await observeDatabuddy(page);
-  await page.addInitScript(() => localStorage.setItem('lichii-tracking-consent-v1', 'replay'));
-  await page.goto('/privacy');
-  await expect.poll(() => page.evaluate(() => Boolean(window.databuddy))).toBe(true);
-  await page.mouse.move(100, 100);
-  await page.getByRole('link', { name: 'How to report', exact: true }).first().click();
-  await expect(page).toHaveURL('/guide');
-  await expectNoReplay(page);
-  expect(requests.some(request => /\/replay[./?]/.test(request.url))).toBe(false);
+  await expect.poll(() => pageViews(requests).length).toBeGreaterThan(0);
+  const [view] = pageViews(requests);
+  expect(view?.payload).toMatchObject({ website: '0896b075-d16f-4de3-915f-fd75506d97ec', url: '/' });
+  const script = page.locator('script[data-umami-injected]');
+  await expect(script).toHaveAttribute('src', 'https://analytics.zortos.me/lib.js');
+  for (const [name, value] of [['data-do-not-track', 'true'], ['data-exclude-search', 'true'], ['data-exclude-hash', 'true'], ['data-before-send', 'lichiiUmamiBeforeSend']] as const) {
+    await expect(script).toHaveAttribute(name, value);
+  }
+  for (const request of requests) expect(request.url + request.body).not.toMatch(/PRIVATE_QUERY_SENTINEL|#frag/);
 });
 
 test('public SPA navigation keeps analytics but private boundaries create clean documents', async ({ page }) => {
-  const requests = await observeDatabuddy(page);
+  const requests = await observeUmami(page);
   await page.goto('/');
-  await expect.poll(() => page.evaluate(() => Boolean(window.databuddy))).toBe(true);
+  await expect.poll(() => page.evaluate(() => Boolean(window.umami))).toBe(true);
   await page.evaluate(() => { document.documentElement.dataset.documentMarker = 'public'; });
   await page.getByRole('link', { name: 'How to report', exact: true }).first().click();
   await expect(page).toHaveURL('/guide');
   await expect(page.locator('html')).toHaveAttribute('data-document-marker', 'public');
+  await expect.poll(() => pageViews(requests).some(view => view.payload.url === '/guide')).toBe(true);
   await page.getByRole('link', { name: 'Submit a report', exact: true }).first().click();
   await expect(page).toHaveURL('/submit');
   await expect(page.locator('html')).not.toHaveAttribute('data-document-marker', 'public');
@@ -87,12 +71,11 @@ test('public SPA navigation keeps analytics but private boundaries create clean 
   await page.getByRole('link', { name: 'Games', exact: true }).click();
   await expect(page).toHaveURL('/');
   await expect(page.locator('html')).not.toHaveAttribute('data-document-marker', 'private');
-  await expect.poll(() => page.evaluate(() => Boolean(window.databuddy))).toBe(true);
-  await expectNoReplay(page);
+  await expect.poll(() => page.evaluate(() => Boolean(window.umami))).toBe(true);
 });
 
 test('direct sensitive pages and report drafts never load trackers', async ({ page, request }) => {
-  const requests = await observeDatabuddy(page);
+  const requests = await observeUmami(page);
   const response = gamesResponseSchema.parse(await (await request.get('http://localhost:3100/api/games?q=Mario%20Kart%20World')).json());
   const game = response.games[0];
   if (!game) throw new Error('Missing test catalog game');
@@ -109,7 +92,7 @@ test('direct sensitive pages and report drafts never load trackers', async ({ pa
 });
 
 test('DNT and GPC keep automatic analytics off', async ({ page }) => {
-  const requests = await observeDatabuddy(page);
+  const requests = await observeUmami(page);
   await page.addInitScript(() => Object.defineProperty(navigator, 'doNotTrack', { get: () => '1', configurable: true }));
   await page.goto('/');
   await expectNoTracker(page);
@@ -123,9 +106,9 @@ test('DNT and GPC keep automatic analytics off', async ({ page }) => {
 });
 
 test('programmatic SPA boundary crossing never mounts private content in the tracked document', async ({ page }) => {
-  await observeDatabuddy(page);
+  await observeUmami(page);
   await page.goto('/');
-  await expect.poll(() => page.evaluate(() => Boolean(window.databuddy))).toBe(true);
+  await expect.poll(() => page.evaluate(() => Boolean(window.umami))).toBe(true);
   await page.evaluate(() => {
     document.documentElement.dataset.documentMarker = 'tracked';
     history.pushState(null, '', '/submit');
@@ -137,32 +120,30 @@ test('programmatic SPA boundary crossing never mounts private content in the tra
 });
 
 test('automatic analytics never sends page text, inputs or arbitrary URL queries', async ({ page }) => {
-  const requests = await observeDatabuddy(page);
+  const requests = await observeUmami(page);
   await page.goto('/guide?private=PRIVATE_QUERY_SENTINEL');
-  await expect.poll(() => page.evaluate(() => Boolean(window.databuddy))).toBe(true);
+  await expect.poll(() => page.evaluate(() => Boolean(window.umami))).toBe(true);
   await page.evaluate(() => {
     const input = document.createElement('input');
     input.value = 'PRIVATE_INPUT_SENTINEL';
     const text = document.createElement('p');
     text.textContent = 'PRIVATE_TEXT_SENTINEL';
     document.body.append(input, text);
-    window.databuddy?.flush();
   });
   await page.mouse.move(150, 150);
   await page.getByRole('link', { name: 'Games', exact: true }).click();
   await expect(page).toHaveURL('/');
   for (const request of requests) expect(request.url + request.body).not.toMatch(/PRIVATE_(QUERY|INPUT|TEXT)_SENTINEL/);
-  await expectNoReplay(page);
 });
 
 test('the hosting notice shows on public and maintainer pages and dismisses without network requests or cookies', async ({ page, context }) => {
-  await observeDatabuddy(page);
+  await observeUmami(page);
   const notice = page.getByRole('region', { name: 'Hosting notice' });
   await page.goto('/maintainer');
   await expect(page.getByRole('heading', { name: 'Maintainer access' })).toBeVisible();
   await expect(notice).toContainText('Raspberry Pi 5');
   await page.goto('/guide');
-  await expect.poll(() => page.evaluate(() => Boolean(window.databuddy))).toBe(true);
+  await expect.poll(() => page.evaluate(() => Boolean(window.umami))).toBe(true);
   await expect(notice).toContainText('Raspberry Pi 5');
   await page.waitForLoadState('networkidle');
   const cookies = await context.cookies();
@@ -183,7 +164,7 @@ test('the hosting notice shows on public and maintainer pages and dismisses with
 });
 
 test('desktop reporting tutorial loads its self-hosted screenshots under the CSP without analytics', async ({ page }) => {
-  await observeDatabuddy(page);
+  await observeUmami(page);
   const violations: string[] = [];
   page.on('console', message => { if (/Content Security Policy/i.test(message.text())) violations.push(message.text()); });
   await page.goto('/guide');
@@ -202,7 +183,7 @@ test('desktop reporting tutorial loads its self-hosted screenshots under the CSP
 });
 
 test('home status summary, platform toggles and build sections render under the CSP and work from the keyboard', async ({ page }) => {
-  await observeDatabuddy(page);
+  await observeUmami(page);
   const violations: string[] = [];
   page.on('console', message => { if (/Content Security Policy/i.test(message.text())) violations.push(message.text()); });
   await page.goto('/');

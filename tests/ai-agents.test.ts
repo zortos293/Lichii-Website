@@ -18,7 +18,7 @@ const seen: AgentRequest[] = [];
 const app = await createApp(config, sql);
 const untracked = await createApp(config, sql, true, async () => {});
 const recording = await createApp(config, sql, true, async request => { seen.push(request); });
-const rejecting = await createApp(config, sql, true, () => Promise.reject(new Error('Databuddy is down')));
+const rejecting = await createApp(config, sql, true, () => Promise.reject(new Error('Umami is down')));
 const hanging = await createApp(config, sql, true, () => new Promise<void>(() => {}));
 const apps = [app, untracked, recording, rejecting, hanging];
 
@@ -41,10 +41,14 @@ const paths = [
   { url: '/api/not-a-route', path: '/api/not-a-route', status: 404, format: 'html' },
 ];
 
-function stubDatabuddy(t: TestContext, respond: () => Promise<Response> = async () => new Response(null, { status: 204 })) {
-  const calls: { url: string; body: unknown }[] = [];
+const umamiWebsite = '0896b075-d16f-4de3-915f-fd75506d97ec';
+const event = (hostname: string, url: string, data: Record<string, string>, referrer?: string) =>
+  ({ type: 'event', payload: { website: umamiWebsite, hostname, url, ...(referrer ? { referrer } : {}), name: 'ai-agent', data } });
+
+function stubUmami(t: TestContext, respond: () => Promise<Response> = async () => new Response(null, { status: 200 })) {
+  const calls: { url: string; userAgent: string; body: unknown }[] = [];
   t.mock.method(globalThis, 'fetch', (url: string, init: RequestInit) => {
-    calls.push({ url, body: JSON.parse(String(init.body)) });
+    calls.push({ url, userAgent: new Headers(init.headers).get('user-agent') ?? '', body: JSON.parse(String(init.body)) });
     return respond();
   });
   return calls;
@@ -67,26 +71,26 @@ after(async () => {
   await sql.end();
 });
 
-test('AI crawlers report each markdown, text, llms.txt, static, SPA and 404 read once with the website ID', async t => {
-  const calls = stubDatabuddy(t);
-  for (const userAgent of [gptBot, claudeBot]) {
+test('AI crawlers report each markdown, text, llms.txt, static, SPA and 404 read once as an Umami event', async t => {
+  const calls = stubUmami(t);
+  for (const [agent, userAgent] of [['GPTBot', gptBot], ['ClaudeBot', claudeBot]] as const) {
     for (const { url, path, status, format } of paths) {
       const previous = calls.length;
       const response = await app.inject({ url, headers: { 'user-agent': userAgent, accept: '*/*', ...secrets } });
       assert.equal(response.statusCode, status, url);
       assert.equal(calls.length, previous + 1, url);
-      assert.deepEqual(calls.at(-1), { url: 'https://basket.databuddy.cc/ai-traffic', body: { accept: '*/*', format, host: 'lichii.example', path, userAgent, websiteId: 'da37ce88-b18d-4639-a886-b2e74119b0ad' } }, url);
+      assert.deepEqual(calls.at(-1), { url: 'https://analytics.zortos.me/api/sync', userAgent: 'Mozilla/5.0 (X11; Linux x86_64) LichiiRelay/1.0', body: event('lichii.example', path, { agent, format, userAgent, accept: '*/*' }) }, url);
     }
   }
 });
 
-test('markdown-first clients and signed agent browsers are recorded with only the SDK fields', async t => {
-  const calls = stubDatabuddy(t);
+test('markdown-first clients and signed agent browsers are recorded with only the allowlisted fields', async t => {
+  const calls = stubUmami(t);
   await app.inject({ url: '/reports', headers: { 'user-agent': 'docs-fetcher/1.0', accept: 'text/markdown, text/html;q=0.5', ...secrets } });
   await app.inject({ method: 'HEAD', url: '/guide', headers: { 'user-agent': chrome, 'signature-agent': '"https://chatgpt.com"', referer: 'https://chatgpt.com/', 'sec-fetch-mode': 'navigate', ...secrets } });
   assert.deepEqual(calls.map(call => call.body), [
-    { accept: 'text/markdown, text/html;q=0.5', format: 'markdown', host: 'lichii.example', path: '/reports', userAgent: 'docs-fetcher/1.0', websiteId: config.DATABUDDY_WEBSITE_ID },
-    { format: 'html', host: 'lichii.example', path: '/guide', referrer: 'https://chatgpt.com/', signatureAgent: '"https://chatgpt.com"', userAgent: chrome, websiteId: config.DATABUDDY_WEBSITE_ID },
+    event('lichii.example', '/reports', { agent: 'markdown-client', format: 'markdown', userAgent: 'docs-fetcher/1.0', accept: 'text/markdown, text/html;q=0.5' }),
+    event('lichii.example', '/guide', { agent: 'signed-agent', format: 'html', userAgent: chrome, signatureAgent: '"https://chatgpt.com"' }, 'https://chatgpt.com/'),
   ]);
   for (const call of calls) for (const secret of Object.values(secrets)) assert.equal(JSON.stringify(call.body).includes(secret), false, secret);
 });
@@ -98,7 +102,7 @@ test('the tracker receives only allowlisted headers and never cookies, authoriza
 });
 
 test('normal browsers, non-GET requests and DNT or GPC signals send nothing and keep responses unchanged', async t => {
-  const calls = stubDatabuddy(t);
+  const calls = stubUmami(t);
   const browser = { 'user-agent': chrome, accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'sec-fetch-mode': 'navigate', cookie: secrets.cookie };
   for (const { url } of paths) {
     assert.deepEqual(snapshot(await app.inject({ url, headers: browser })), snapshot(await untracked.inject({ url, headers: browser })), url);
@@ -123,10 +127,10 @@ test('a rejected, failing or hanging tracker never changes, delays or crashes a 
       assert.ok(performance.now() - started < 1000, url);
     }
   }
-  const failed = stubDatabuddy(t, () => Promise.reject(new TypeError('fetch failed')));
+  const failed = stubUmami(t, () => Promise.reject(new TypeError('fetch failed')));
   assert.deepEqual(snapshot(await app.inject({ url: '/llms.txt', headers })), snapshot(await untracked.inject({ url: '/llms.txt', headers })));
   t.mock.restoreAll();
-  const stalled = stubDatabuddy(t, () => new Promise<Response>(() => {}));
+  const stalled = stubUmami(t, () => new Promise<Response>(() => {}));
   const started = performance.now();
   assert.equal((await app.inject({ url: '/guide.md', headers })).statusCode, 404);
   assert.ok(performance.now() - started < 1000);

@@ -17,7 +17,7 @@ test.beforeAll(async ({ request }) => {
 });
 
 async function blockAnalytics(page: Page) {
-  await page.route(/^https:\/\/(cdn|basket)\.databuddy\.cc\//, route => route.abort());
+  await page.route(/^https:\/\/analytics\.zortos\.me\//, route => route.abort());
 }
 
 test.describe('with JavaScript disabled', () => {

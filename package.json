@@ -13,7 +13,6 @@
     "db:prepare": "node --env-file-if-exists=.env --import tsx server/prepare.ts"
   },
   "dependencies": {
-    "@databuddy/sdk": "3.4.7",
     "@fastify/cookie": "^11.0.2",
     "@fastify/helmet": "^13.0.2",
     "@fastify/static": "^10.1.8",

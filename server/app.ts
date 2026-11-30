@@ -2,7 +2,6 @@ import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import helmet from '@fastify/helmet';
 import staticFiles from '@fastify/static';
-import { trackAgents } from '@databuddy/sdk/agents';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isIP } from 'node:net';
@@ -15,6 +14,8 @@ import type { Database } from './db.ts';
 import { authHandlers, maintainerTokenMatches } from './auth.ts';
 import { aggregateGame, buildColumns, groupByGame, hasReportFilter, latestBuild, loadFacts, matchesFilter, summarize, type ReportFilter } from './insights.ts';
 import { registerSite } from './seo.ts';
+import { reportAgentToUmami } from './agents.ts';
+import { umamiOrigin } from '../shared/umami.ts';
 
 const querySchema = z.object({
   q: z.string().trim().max(150).default(''),
@@ -46,7 +47,7 @@ const desktopHeaders = z.object({ 'idempotency-key': z.uuid() });
 type SubmissionResult = { kind: 'created' | 'replayed'; id: string } | { kind: 'conflict' } | { kind: 'limited' };
 const agentHeaders = ['user-agent', 'accept', 'signature-agent', 'sec-fetch-mode', 'referer'] as const;
 
-export async function createApp(config: Config, sql: Database, serveStatic = true, reportAgent = trackAgents) {
+export async function createApp(config: Config, sql: Database, serveStatic = true, reportAgent = reportAgentToUmami) {
   const app = Fastify({
     logger: { level: 'warn', serializers: { req: () => ({}), res: () => ({}), err: () => ({ type: 'Error', message: 'Request failed', stack: '' }) } },
     disableRequestLogging: true,
@@ -60,15 +61,15 @@ export async function createApp(config: Config, sql: Database, serveStatic = tru
   app.addHook('onRequest', (request, _reply, done) => {
     if (request.headers.dnt !== '1' && request.headers['sec-gpc'] !== '1') {
       const headers = Object.fromEntries(agentHeaders.map(name => [name, request.headers[name]]));
-      void reportAgent({ method: request.method, url: request.url, headers: { ...headers, host } }, { websiteId: config.DATABUDDY_WEBSITE_ID }).catch(() => {});
+      void reportAgent({ method: request.method, url: request.url, headers: { ...headers, host } }, { websiteId: config.UMAMI_WEBSITE_ID }).catch(() => {});
     }
     done();
   });
   await app.register(cookie, { secret: config.COOKIE_SECRET });
   await app.register(helmet, {
     contentSecurityPolicy: { directives: {
-      defaultSrc: ["'self'"], scriptSrc: ["'self'", 'https://cdn.databuddy.cc'], styleSrc: ["'self'"], imgSrc: ["'self'"],
-      fontSrc: ["'self'"], connectSrc: ["'self'", 'https://basket.databuddy.cc'], objectSrc: ["'none'"], frameAncestors: ["'none'"],
+      defaultSrc: ["'self'"], scriptSrc: ["'self'", umamiOrigin], styleSrc: ["'self'"], imgSrc: ["'self'"],
+      fontSrc: ["'self'"], connectSrc: ["'self'", umamiOrigin], objectSrc: ["'none'"], frameAncestors: ["'none'"],
       baseUri: ["'none'"], formAction: ["'self'"], upgradeInsecureRequests: config.NODE_ENV === 'production' ? [] : null,
     } },
     referrerPolicy: { policy: 'no-referrer' },
